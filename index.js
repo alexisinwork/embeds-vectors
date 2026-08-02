@@ -1,29 +1,62 @@
 import openai from './config.js';
+import supabase from './supabaseClient.js';
 
-const content = [
-  "Beyond Mars: speculating life on distant planets.",
-  "Jazz under stars: a night in New Orleans' music scene.",
-  "Mysteries of the deep: exploring uncharted ocean caves.",
-  "Rediscovering lost melodies: the rebirth of vinyl culture.",
-  "Tales from the tech frontier: decoding AI ethics.",
-]; 
+const form = document.getElementById('search-form');
+const input = document.getElementById('query');
+const results = document.getElementById('results');
 
-/*
-  Challenge: Pair text with its embedding
-    - For each text input, create an object with 
-      a 'content' and 'embedding' property
-    - The value of 'content' should be the text
-    - The value of 'embedding' should be the vector embedding for that text
-*/
+/** Embed the query, then let Postgres do the nearest-neighbour search. */
+async function search(query) {
+  const embeddingResponse = await openai.embeddings.create({
+    model: 'text-embedding-ada-002',
+    input: query,
+  });
 
-async function main(input) {
-  input.map( async(textChunk) => {
-    const embeddingResponse = await openai.embeddings.create({
-        model: "text-embedding-ada-002",
-        input: textChunk,
-    });
-    const data = { content: textChunk, embedding: embeddingResponse.data[0].embedding }
-    console.log(data);  
-  })
+  const { data, error } = await supabase.rpc('match_documents', {
+    query_embedding: embeddingResponse.data[0].embedding,
+    match_threshold: 0.78,
+    match_count: 5,
+  });
+
+  if (error) throw error;
+  return data;
 }
-main(content);
+
+/** textContent, not innerHTML — row content is data, never markup. */
+function setMessage(text, className) {
+  const item = document.createElement('li');
+  item.className = className;
+  item.textContent = text;
+  results.replaceChildren(item);
+}
+
+function render(matches) {
+  if (!matches.length) {
+    setMessage('No matches above the similarity threshold.', 'empty');
+    return;
+  }
+
+  results.replaceChildren(
+    ...matches.map((match) => {
+      const item = document.createElement('li');
+      item.textContent = match.content;
+      return item;
+    })
+  );
+}
+
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+
+  const query = input.value.trim();
+  if (!query) return;
+
+  setMessage('Searching…', 'empty');
+
+  try {
+    render(await search(query));
+  } catch (error) {
+    console.error(error);
+    setMessage(error.message, 'error');
+  }
+});
