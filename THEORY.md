@@ -1,10 +1,11 @@
 # Theory — Embeddings, Vector Databases, and Retrieval
 
-> **Note on scope:** this repo is currently a scaffold — README and config, no
-> implementation yet. So unlike the other THEORY files in
+> **Note on scope:** the code here is an in-progress exercise — embedding a
+> handful of strings and pairing each with its vector. So unlike the other
+> THEORY files in
 > [ai_engineering](https://github.com/alexisinwork/ai_engineering), this one
-> describes the concepts *ahead* of the code rather than annotating it. Treat
-> it as the design brief.
+> runs *ahead* of the code rather than annotating it: it covers where that
+> first `embeddings.create()` call leads. Treat it as the design brief.
 
 ---
 
