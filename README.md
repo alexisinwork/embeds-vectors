@@ -4,7 +4,7 @@ Embeddings and vector database practice.
 
 Part of [ai_engineering](https://github.com/alexisinwork/ai_engineering).
 
-Text is embedded with OpenAI `text-embedding-ada-002` (1536 dims) and stored in
+Text is embedded with OpenAI `text-embedding-3-small` (1536 dims) and stored in
 Supabase Postgres via `pgvector`. Search embeds the query and hands the
 nearest-neighbour work to Postgres through the `match_documents` function.
 
@@ -23,6 +23,7 @@ npm start              # browser app at localhost:5173
 |---|---|---|---|
 | `ingest.js` | Node | `service_role` | yes — bypasses RLS |
 | `index.js` + `config.js` + `supabaseClient.js` | Browser | publishable | no — read-only |
+| `embeddingModel.js` | both | — | — |
 
 `documents` has RLS enabled with a SELECT policy for `anon` and no write
 policy, so the browser can search but cannot insert. That is why seeding is a
@@ -38,6 +39,19 @@ Created by the `create_documents_embeddings_store` migration:
   returns `(id, content, similarity)`, not whole rows, so the 1536-float
   embedding never travels to the browser. `SECURITY INVOKER`, so it respects
   RLS. `EXECUTE` granted to `anon`/`authenticated`/`service_role` only.
+
+## Changing the embedding model
+
+`MODEL` lives in `embeddingModel.js` and is imported by both the ingest script
+and the browser app, so the corpus and the queries cannot drift onto different
+models — a failure that produces no error, just meaningless results.
+
+After changing it, run `npm run ingest`. Rows are stamped with the model that
+embedded them, so the script finds anything from an older model and re-embeds
+it. Then **re-measure `MATCH_THRESHOLD` in `index.js`** — similarity scores are
+not comparable across models. Carrying `ada-002`'s `0.78` over to
+`text-embedding-3-small` would have returned zero results for every query.
+See `THEORY.md` §9.9.
 
 ## Keys
 

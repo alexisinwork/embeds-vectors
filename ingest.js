@@ -10,6 +10,7 @@
  */
 import OpenAI from 'openai';
 import { createClient } from '@supabase/supabase-js';
+import { MODEL } from './embeddingModel.js';
 
 const content = [
   "Beyond Mars: speculating life on distant planets.",
@@ -42,24 +43,44 @@ const openai = new OpenAI({ apiKey: openaiKey });
 const supabase = createClient(supabaseUrl, serviceRoleKey);
 
 async function main() {
-  // Re-runnable: skip anything already stored, so repeat runs don't duplicate.
   const { data: existing, error: readError } = await supabase
     .from('documents')
-    .select('content');
+    .select('id, content, metadata');
 
   if (readError) throw readError;
 
-  const stored = new Set(existing.map((row) => row.content));
+  // A row is only reusable if it was embedded by the model we are searching
+  // with — vectors from different models describe different spaces, so mixing
+  // them returns quiet nonsense rather than an error. Rows from an older model
+  // are dropped and re-embedded.
+  const stale = existing.filter((row) => row.metadata?.model !== MODEL);
+
+  if (stale.length) {
+    const previous = [...new Set(stale.map((row) => row.metadata?.model ?? 'unknown'))];
+    console.log(`Re-embedding ${stale.length} row(s) from ${previous.join(', ')} → ${MODEL}.`);
+
+    const { error: deleteError } = await supabase
+      .from('documents')
+      .delete()
+      .in('id', stale.map((row) => row.id));
+
+    if (deleteError) throw deleteError;
+  }
+
+  const staleIds = new Set(stale.map((row) => row.id));
+  const stored = new Set(
+    existing.filter((row) => !staleIds.has(row.id)).map((row) => row.content)
+  );
   const pending = content.filter((text) => !stored.has(text));
 
   if (!pending.length) {
-    console.log(`Nothing to do — all ${content.length} documents are already stored.`);
+    console.log(`Nothing to do — all ${content.length} documents are stored, embedded by ${MODEL}.`);
     return;
   }
 
   // One batched call rather than one request per chunk.
   const response = await openai.embeddings.create({
-    model: 'text-embedding-ada-002',
+    model: MODEL,
     input: pending,
   });
 
@@ -67,13 +88,15 @@ async function main() {
   const rows = response.data.map((item) => ({
     content: pending[item.index],
     embedding: item.embedding,
+    // Stamp the model so a future swap can find these rows and redo them.
+    metadata: { model: MODEL },
   }));
 
   const { error: writeError } = await supabase.from('documents').insert(rows);
 
   if (writeError) throw writeError;
 
-  console.log(`Inserted ${rows.length} document(s); ${stored.size} already present.`);
+  console.log(`Inserted ${rows.length} document(s) embedded by ${MODEL}; ${stored.size} already current.`);
 }
 
 main().catch((error) => {

@@ -376,10 +376,13 @@ Decision by decision:
 
 - **`vector(1536)`** — the `vector` type comes from **pgvector**, the Postgres
   extension from section 3. 1536 is not arbitrary: it is exactly how many
-  numbers `text-embedding-ada-002` returns. Declaring the size lets Postgres
-  reject a wrong-sized vector instead of storing corrupt data. If you ever swap
-  embedding models, this number changes and the whole corpus must be
-  re-embedded — the migration warned about in section 1.
+  numbers `text-embedding-3-small` returns. Declaring the size lets Postgres
+  reject a wrong-sized vector instead of storing corrupt data. Swapping to a
+  model with different output size — `text-embedding-3-large` returns 3072 —
+  means changing this number *and* re-embedding everything. (3072 would also
+  need thought: pgvector's HNSW index tops out at 2000 dimensions, so a
+  3072-wide column cannot be indexed without asking the API for fewer
+  dimensions.)
 - **`id ... generated always as identity`** — an auto-incrementing number. The
   older way to write this is `bigserial`; `identity` is the modern SQL-standard
   replacement and is stricter, because it stops code from accidentally supplying
@@ -504,19 +507,92 @@ bug impossible rather than unlikely.
 
 The script is also **idempotent** — it reads what is already stored and embeds
 only what is missing, so running it twice does not duplicate rows or pay OpenAI
-twice.
+twice. "Already stored" is model-aware; 9.9 explains why it has to be.
 
-### 9.9 Two honest caveats
+### 9.9 Changing the embedding model — a worked example
 
-**The model is out of date.** `text-embedding-ada-002` is OpenAI's previous
-generation. `text-embedding-3-small` is better and cheaper. Ada is kept here
-only because it is what the course exercise uses; a real project should start on
-`-3-small`. Changing it means re-embedding everything (section 1).
+This app originally ran on `text-embedding-ada-002` and now runs on
+`text-embedding-3-small`. That swap is worth walking through, because it looks
+like a one-word edit and is not. Section 1 says vectors from different models
+are not comparable; here is what that actually costs.
 
-**The `0.78` threshold is a guess.** Section 2 says similarity scores are not
-calibrated, and this is that warning in the wild: `0.78` was picked because it is
-the number in the tutorial, not because it was measured. On a real corpus it
-must be tuned against actual queries — section 8 explains how.
+**The trap.** Both models output 1536 numbers. So the column type still fits,
+every insert still succeeds, every query still runs, and nothing anywhere raises
+an error. If you change only the model string, you get a database of ada vectors
+being searched with `-3-small` vectors — two different spaces compared as though
+they were one. The results are meaningless, and nothing tells you.
+
+**So the corpus must be re-embedded.** `ingest.js` stamps each row with the
+model that produced it:
+
+```js
+metadata: { model: MODEL }
+```
+
+and on every run treats rows carrying a different model as stale — deletes them
+and embeds them again. That is why the idempotency check reads `metadata`
+rather than just `content`. Running `npm run ingest` after a model change
+migrates the corpus by itself:
+
+```
+Re-embedding 5 row(s) from unknown → text-embedding-3-small.
+Inserted 5 document(s) embedded by text-embedding-3-small; 0 already current.
+```
+
+**One model name, imported twice.** `MODEL` lives in `embeddingModel.js` and is
+imported by both `ingest.js` and `index.js`. Writing the name in two places
+invites exactly the failure above — corpus on one model, queries on another, no
+error. A shared constant makes the two physically unable to disagree.
+
+**The threshold does not survive the move.** This is the part that surprises
+people. Similarity scores are not calibrated (section 2), and the two models
+score on completely different scales. Both models, same five documents, same
+five queries — four real ones and one deliberate nonsense query ("how to bake
+sourdough bread") as a negative control:
+
+| | ada-002 | `-3-small` |
+| --- | --- | --- |
+| Worst correct match | 0.8422 | 0.4039 |
+| Best nonsense match | 0.7017 | 0.1765 |
+| **Usable gap** | **0.1406** | **0.2273** |
+
+Ada compresses everything into a narrow band near the top: a query with no
+relationship whatsoever to the corpus still scores 0.70. `-3-small` spreads the
+range out, and its gap is over 50% wider — real matches stand clear of noise
+instead of barely clearing it. That is the quality improvement, visible as
+numbers.
+
+But the scales do not overlap at all. **The old `0.78` threshold carried over
+unchanged would have returned nothing, for every query** — the single strongest
+match in the corpus scores 0.7419 under `-3-small`, below the old cutoff. Every
+individual piece would keep working, and the app would appear completely broken.
+
+So the threshold was re-measured: find the gap between the worst true match
+(0.4039) and the best false one (0.1765), and put the threshold inside it.
+Hence `MATCH_THRESHOLD = 0.3`.
+
+In fairness to the original, `0.78` was a reasonable number *for ada* — it sits
+inside ada's 0.7017–0.8422 gap. It was inherited from a tutorial rather than
+measured, but it was not wrong. It just stopped being right the moment the model
+changed, which is the whole point.
+
+That negative control is the cheap trick worth keeping. A threshold tuned only
+on queries you expect to succeed will happily let everything through.
+
+**The checklist, then, for changing embedding models:**
+
+1. Change `MODEL` in one place.
+2. Check the output dimensions still match `vector(N)` — and that N ≤ 2000 if
+   you want an HNSW index.
+3. Re-embed the entire corpus. Not the changed documents. All of them.
+4. Re-measure the threshold, negative control included.
+5. Expect no errors at any point if you skip 3 or 4. That is the danger.
+
+### 9.10 One honest caveat that remains
+
+The OpenAI key still ships to the browser (9.3). Fine for local practice, not
+for anything deployed — move the embedding call into a Supabase Edge Function
+before this goes anywhere public.
 
 ---
 
