@@ -1,23 +1,10 @@
 import openai from './config.js';
 import supabase from './supabaseClient.js';
-import { MODEL } from './embeddingModel.js';
+import { MODEL, MATCH_THRESHOLD } from './embeddingModel.js';
 
 const form = document.getElementById('search-form');
 const input = document.getElementById('query');
 const results = document.getElementById('results');
-
-/**
- * Measured, not guessed. Against this corpus under text-embedding-3-small,
- * the worst true match scores 0.4039 and an unrelated query tops out at
- * 0.1765, so 0.30 sits in the gap with room either side.
- *
- * This number does not survive a model change. The same corpus under
- * text-embedding-ada-002 scored 0.8422 / 0.7017 for the same two figures —
- * a completely different scale. Its old 0.78 threshold applied here would
- * reject every correct answer, silently. Re-measure whenever MODEL changes,
- * and include a deliberately unrelated query when you do.
- */
-const MATCH_THRESHOLD = 0.3;
 
 /** Embed the query, then let Postgres do the nearest-neighbour search. */
 async function search(query) {

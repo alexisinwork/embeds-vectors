@@ -265,6 +265,10 @@ correctly declines when the context does not contain the answer.
 Twenty hand-labelled questions are enough to catch most regressions, and are
 worth more than any amount of intuition about whether the results "look good."
 
+This repo does exactly that in `eval.js`, wired to run after every ingest —
+§9.10 works through what it measures and why the number it guards decays on its
+own.
+
 ---
 
 ## 9. How this app is actually built — every decision explained
@@ -569,7 +573,9 @@ individual piece would keep working, and the app would appear completely broken.
 
 So the threshold was re-measured: find the gap between the worst true match
 (0.4039) and the best false one (0.1765), and put the threshold inside it.
-Hence `MATCH_THRESHOLD = 0.3`.
+Hence `MATCH_THRESHOLD = 0.3` — at the time. Those figures are from the
+five-document corpus and five hand-picked queries; §9.10 redoes the measurement
+properly and lands somewhere else.
 
 In fairness to the original, `0.78` was a reasonable number *for ada* — it sits
 inside ada's 0.7017–0.8422 gap. It was inherited from a tutorial rather than
@@ -585,10 +591,97 @@ on queries you expect to succeed will happily let everything through.
 2. Check the output dimensions still match `vector(N)` — and that N ≤ 2000 if
    you want an HNSW index.
 3. Re-embed the entire corpus. Not the changed documents. All of them.
-4. Re-measure the threshold, negative control included.
+4. Re-measure the threshold, negative control included — `npm run ingest` now
+   does both, because `postingest` chains straight into `npm run eval` (§9.10).
 5. Expect no errors at any point if you skip 3 or 4. That is the danger.
 
-### 9.10 One honest caveat that remains
+### 9.10 Calibrating the threshold, and why it has to be a command
+
+`MATCH_THRESHOLD` is the app's only tunable number, and the previous section
+treats setting it as a thing you do once after changing models. That is not
+enough. A threshold is a claim about two distributions:
+
+- **floor** — over queries that *should* find something, the score of the
+  document they should find, minimised.
+- **ceiling** — over queries that should find *nothing*, the best score anything
+  in the corpus reaches, maximised.
+
+The threshold has to sit between them. If there is no gap, no threshold works,
+and that is a finding rather than a tuning problem.
+
+**The measurement.** `eval.js` holds twenty positive queries — two phrasings per
+document, because the floor is set by the clumsiest way someone might ask, not
+the neatest — and six deliberately unrelated negatives. It asks for the full
+ranking (`match_threshold: -1`) so the raw distribution is visible rather than
+whatever the current cutoff already admits:
+
+| | score | query |
+| --- | --- | --- |
+| floor | 0.3543 | "what people buried 100 years ago" |
+| ceiling | 0.1687 | "best recipe for sourdough bread" |
+| **gap** | **0.1856** | |
+
+All twenty positives rank first, and nothing unrelated clears 0.17 — the
+best-scoring piece of noise in the whole set is a *bread recipe* pulling
+"Rediscovering lost melodies" at 0.1687.
+
+**Why 0.26 and not 0.3.** The old 0.3 still sits inside that gap, so it works.
+But it leaves 0.054 of headroom below the floor against 0.131 above the ceiling,
+and those two errors are not equally visible. A threshold set too low returns an
+obviously irrelevant result, which you notice immediately. A threshold set too
+high returns *"No matches above the similarity threshold"* for a document that
+is sitting in the table, ranked first — indistinguishable from an empty corpus.
+The asymmetry in consequences argues for the asymmetry in margin, and there is
+nothing to buy on the precision side anyway when the nearest noise is 0.09 away.
+0.26 is close to the midpoint of the measured gap.
+
+**Why growth erodes it, silently.** The ceiling is a maximum over the corpus.
+Every document added is one more chance that some unrelated query lands near
+something, so inserting rows can only push the ceiling up — never down. The
+floor drifts the other way as later documents cover vaguer or more overlapping
+topics. The gap therefore closes from both ends, monotonically, as a *side
+effect of the app working as intended*. Nothing errors. Search simply starts
+returning confident nonsense, or silently returning nothing.
+
+That is the argument for `npm run eval` being wired to `postingest` in
+`package.json`: the thing that invalidates the number is the thing that runs
+right before it. Ingest the corpus, and the calibration is rechecked whether you
+remember to or not. It fails the build if either end comes within 0.05 of the
+threshold, and prints the midpoint that would fit instead.
+
+**The check that keeps the labelled set honest.** `eval.js` also fails when any
+stored document has no query aimed at it. Without that, the natural failure mode
+is adding five documents to `ingest.js`, leaving `eval.js` untouched, and
+getting a green result that measured nothing about the new material. Coverage is
+what makes the corpus and the labelled set impossible to drift apart — the same
+argument as the shared `MODEL` constant, applied to test data.
+
+**What this measurement is still not.** Worth stating plainly:
+
+- A floor is a **minimum**, the least stable statistic available. Twenty queries
+  establish "nothing fell below 0.3543", not a bound. The twenty-first might.
+- The queries were written by someone who had already read the corpus, which
+  biases them easy. Real users phrase things worse than anyone who knows what is
+  in the database.
+- Six negatives barely sample the space of things a person can type.
+
+Treat 0.3543 as an optimistic estimate of the true floor. The five-document
+version of this corpus measured a floor of 0.4039 (§9.9); ten documents put it
+at 0.3543. Different query sets, so not a clean comparison — but the direction
+is the one the argument above predicts, and it will keep going that way.
+
+**The alternative, for when it stops working.** An absolute cutoff is not the
+only option. You can take top-k and cut *relatively* — keep whatever scores
+within some fraction of the best result. That is scale-free: it survives a model
+swap and corpus growth with no re-measurement, because it never asserts what a
+good absolute score is. The cost is that it can no longer answer "nothing here
+is relevant", since something is always within a fraction of the top. That suits
+a pipeline where an LLM reads the results and can say so itself (§5) better than
+it suits a page that renders them raw. This app keeps the absolute threshold
+because the number *is* the thing being learned about, and watching it erode is
+the lesson.
+
+### 9.11 One honest caveat that remains
 
 The OpenAI key still ships to the browser (9.3). Fine for local practice, not
 for anything deployed — move the embedding call into a Supabase Edge Function
