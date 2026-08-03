@@ -1,17 +1,18 @@
 <!doctype html>
 <html>
     <head>
-        <title>Embeddings</title>
+        <title>Podcast chat</title>
         <link rel="stylesheet" href="index.css">
     </head>
     <body>
         <main>
-            <h1>Semantic search</h1>
-            <form id="search-form">
-                <input id="query" type="text" placeholder="e.g. outer space" autocomplete="off">
-                <button type="submit">Search</button>
+            <h1>Podcast chat</h1>
+            <p class="hint">Answers come only from the ten podcasts in the library or it tells you it has nothing.</p>
+            <ul id="transcript"></ul>
+            <form id="chat-form">
+                <input id="message" type="text" placeholder="e.g. something about the ocean" autocomplete="off">
+                <button type="submit">Send</button>
             </form>
-            <ul id="results"></ul>
         </main>
         <script src="index.js" type="module"></script>
     </body>

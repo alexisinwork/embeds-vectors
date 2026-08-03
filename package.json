@@ -12,7 +12,9 @@
     "eval": "node --env-file=.env eval.js"
   },
   "dependencies": {
+    "@langchain/textsplitters": "^1.0.1",
     "@supabase/supabase-js": "2.111.0",
+    "langchain": "^1.5.4",
     "openai": "4.11.1",
     "vite": "latest"
   }

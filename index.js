@@ -1,64 +1,70 @@
-import openai from './config.js';
-import supabase from './supabaseClient.js';
-import { MODEL, MATCH_THRESHOLD } from './embeddingModel.js';
+import { ask } from './rag.js';
 
-const form = document.getElementById('search-form');
-const input = document.getElementById('query');
-const results = document.getElementById('results');
+const form = document.getElementById('chat-form');
+const input = document.getElementById('message');
+const button = form.querySelector('button');
+const transcript = document.getElementById('transcript');
 
-/** Embed the query, then let Postgres do the nearest-neighbour search. */
-async function search(query) {
-  // Same MODEL the corpus was embedded with — see embeddingModel.js.
-  const embeddingResponse = await openai.embeddings.create({
-    model: MODEL,
-    input: query,
-  });
+/**
+ * The conversation, stored in the shape the OpenAI API already takes, so it can
+ * be passed to ask() without translation. This array is the single source of
+ * truth: render() derives the DOM from it rather than appending as it goes,
+ * which keeps what is on screen from drifting out of step with what the model
+ * is being sent.
+ */
+const conversation = [];
 
-  const { data, error } = await supabase.rpc('match_documents', {
-    query_embedding: embeddingResponse.data[0].embedding,
-    match_threshold: MATCH_THRESHOLD,
-    match_count: 5,
-  });
+let busy = false;
 
-  if (error) throw error;
-  return data;
-}
-
-/** textContent, not innerHTML — row content is data, never markup. */
-function setMessage(text, className) {
+/**
+ * textContent, not innerHTML. That mattered when rows came from our own corpus;
+ * it matters more now that the text is model output shaped by user input.
+ */
+function messageNode(className, text) {
   const item = document.createElement('li');
   item.className = className;
   item.textContent = text;
-  results.replaceChildren(item);
+  return item;
 }
 
-function render(matches) {
-  if (!matches.length) {
-    setMessage('No matches above the similarity threshold.', 'empty');
-    return;
-  }
+/** `transient` is the pending or error bubble — shown, but never part of the conversation. */
+function render(transient) {
+  const nodes = conversation.map((message) => messageNode(message.role, message.content));
+  if (transient) nodes.push(transient);
 
-  results.replaceChildren(
-    ...matches.map((match) => {
-      const item = document.createElement('li');
-      item.textContent = match.content;
-      return item;
-    })
-  );
+  transcript.replaceChildren(...nodes);
+  transcript.scrollTop = transcript.scrollHeight;
+}
+
+function setBusy(value) {
+  busy = value;
+  input.disabled = value;
+  button.disabled = value;
+  if (!value) input.focus();
 }
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
 
-  const query = input.value.trim();
-  if (!query) return;
+  const message = input.value.trim();
+  if (!message || busy) return;
 
-  setMessage('Searching…', 'empty');
+  conversation.push({ role: 'user', content: message });
+  input.value = '';
+  setBusy(true);
+  render(messageNode('assistant pending', 'Thinking…'));
 
   try {
-    render(await search(query));
+    const { reply } = await ask(conversation);
+    conversation.push({ role: 'assistant', content: reply });
+    render();
   } catch (error) {
     console.error(error);
-    setMessage(error.message, 'error');
+    // The user's message stays in the conversation. The turn failed, but the
+    // context it added is still valid, so a retry continues rather than
+    // restarts. The error bubble is transient and disappears on the next render.
+    render(messageNode('assistant error', error.message));
+  } finally {
+    setBusy(false);
   }
 });

@@ -285,8 +285,10 @@ returns a sentence about vinyl culture — the word "vinyl" never appears in the
 query, and the word "records" never appears in the answer. That is section 1's
 idea, running.
 
-There are five documents in the corpus. It is deliberately tiny: the point is
-the machinery, not the scale.
+There are two corpora — ten podcast episodes and twelve films, twenty-two
+documents in total. It is deliberately tiny: the point is the machinery, not the
+scale. Since a question can belong to either library, the app first decides
+which one, and asks when it cannot tell (§9.13).
 
 ### 9.2 The central decision: two programs, not one
 
@@ -342,10 +344,10 @@ a Postgres feature that attaches rules to a table describing who may see or
 change which rows. With RLS on, the default is *deny everything*; you then grant
 back specific permissions.
 
-This table has exactly one policy:
+Each corpus table has exactly one policy:
 
 ```sql
--- "Public read access to documents", for roles anon + authenticated
+-- "Public read access to podcasts", for roles anon + authenticated
 using (true)   -- applies to SELECT only
 ```
 
@@ -354,20 +356,30 @@ so those operations are refused. Verified — an insert attempted with the
 publishable key returns:
 
 ```
-42501: new row violates row-level security policy for table "documents"
+42501: new row violates row-level security policy for table "podcasts"
 ```
 
-So the publishable key really is safe to publish. It can read five public
-sentences, which is all it was ever meant to do.
+So the publishable key really is safe to publish. It can read a couple of dozen
+public records, which is all it was ever meant to do.
+
+RLS is not the only layer. Supabase grants `anon` and `authenticated` full
+table privileges by default — `INSERT`, `UPDATE`, `DELETE` included — and leaves
+RLS to do the actual refusing. Both tables here have those grants revoked down
+to `SELECT`, so a future forgotten policy is not the only thing between the
+browser and a write. Two independent layers have to fail, not one.
 
 `service_role` sidesteps this entirely: it is flagged `BYPASSRLS` in Postgres,
 meaning policies do not apply to it at all. That is precisely why it must never
 reach the browser, and precisely why `ingest.js` can write.
 
-### 9.5 The table
+### 9.5 The tables
+
+There are two, `podcasts` and `movies`, identical in shape. They started as one
+table called `documents`; §9.13 covers why a second corpus got its own table
+rather than a `source` column in the first.
 
 ```sql
-create table documents (
+create table podcasts (   -- and movies, identically
   id         bigint generated always as identity primary key,
   content    text not null,
   metadata   jsonb not null default '{}',
@@ -402,11 +414,11 @@ Decision by decision:
 ### 9.6 The index, and the operator that must match it
 
 ```sql
-create index documents_embedding_hnsw_idx
-  on documents using hnsw (embedding vector_cosine_ops);
+create index podcasts_embedding_hnsw_idx
+  on podcasts using hnsw (embedding vector_cosine_ops);
 ```
 
-**HNSW** is the graph-based approximate index from section 3. With five rows it
+**HNSW** is the graph-based approximate index from section 3. With ten rows it
 is pure ceremony — Postgres will scan the table faster than it can consult an
 index. It exists so the app is shaped correctly at a million rows.
 
@@ -417,13 +429,14 @@ the query used `<->` (Euclidean) against a cosine index, Postgres would silently
 ignore the index and scan everything — no error, just mysterious slowness at
 scale. Operator and opclass must agree.
 
-### 9.7 `match_documents` — the search itself
+### 9.7 `match_podcasts` / `match_movies` — the search itself
 
 The search does **not** happen in JavaScript. The browser sends the query vector
-to Postgres, and Postgres does the comparison:
+to Postgres, and Postgres does the comparison. One function per corpus, the same
+in every respect but the table it reads:
 
 ```sql
-create function match_documents(
+create function match_podcasts(
   query_embedding vector,
   match_threshold double precision,
   match_count integer
@@ -435,12 +448,12 @@ security invoker
 set search_path to 'extensions'
 as $$
   select
-    d.id,
-    d.content,
-    1 - (d.embedding <=> query_embedding) as similarity
-  from documents d
-  where d.embedding <=> query_embedding < 1 - match_threshold
-  order by d.embedding <=> query_embedding asc
+    p.id,
+    p.content,
+    1 - (p.embedding <=> query_embedding) as similarity
+  from podcasts p
+  where p.embedding <=> query_embedding < 1 - match_threshold
+  order by p.embedding <=> query_embedding asc
   limit least(match_count, 200);
 $$;
 ```
@@ -597,9 +610,10 @@ on queries you expect to succeed will happily let everything through.
 
 ### 9.10 Calibrating the threshold, and why it has to be a command
 
-`MATCH_THRESHOLD` is the app's only tunable number, and the previous section
-treats setting it as a thing you do once after changing models. That is not
-enough. A threshold is a claim about two distributions:
+The match threshold is the app's main tunable number — one per corpus, in
+`corpora.js` — and the previous section treats setting it as a thing you do once
+after changing models. That is not enough. A threshold is a claim about two
+distributions:
 
 - **floor** — over queries that *should* find something, the score of the
   document they should find, minimised.
@@ -681,11 +695,329 @@ it suits a page that renders them raw. This app keeps the absolute threshold
 because the number *is* the thing being learned about, and watching it erode is
 the lesson.
 
-### 9.11 One honest caveat that remains
+### 9.11 Adding generation — the step from search to chat
+
+Sections 9.1–9.10 build a search box: query in, rows out. Turning that into a
+chat is step 4 of the build order in §10, and it adds exactly two things — a
+step before retrieval and a step after it. Retrieval itself does not change.
+
+**Before: condensing the conversation.**
+
+Naive multi-turn RAG embeds whatever the user just typed. That works until the
+second turn, because conversational messages are mostly *reference*, not
+*content*:
+
+```
+"something about the ocean"     -> rich topical vector, retrieves fine
+"which of those is shorter?"    -> almost no topical signal
+```
+
+The second string is about the *conversation*, not about oceans. Embedded on
+its own it lands nowhere near the ocean documents, `match_podcasts` returns
+nothing above the corpus threshold, and the chat dies on the turn where the user
+was most engaged. The failure is invisible in the vector: nothing errors, the
+score is simply low.
+
+The fix is a cheap LLM call that rewrites the conversation into one
+self-contained query, and *that* is what gets embedded. The alternative —
+concatenating the last N turns — needs no extra call, and is worse for a
+reason specific to this repo. §9.10 spent real effort measuring the floor and
+ceiling of the score distribution using short standalone queries, and set
+`MATCH_THRESHOLD` in the gap. A concatenated blob is a different kind of text:
+several topics averaged into one vector, systematically lower and noisier
+similarity to any single document. The threshold would still be 0.26, `eval.js`
+would still pass, and both would now be describing a distribution the app no
+longer produces. Condensation keeps the embedded text shaped like the thing
+that was measured.
+
+That is a real argument, not a measurement — see 9.12.
+
+**After: grounding the answer.**
+
+The generation step's only job is to say, in prose, what the retrieved rows
+already contain. Everything in the answerer's system message exists to stop it
+doing more than that, because a language model asked about podcasts will
+happily supply podcasts from its weights, and the output is indistinguishable
+from a real hit — same confident tone, same plausible durations, same
+nonexistent show.
+
+The strongest version of that guard is not a prompt at all. When retrieval
+returns zero rows the model is never called; a fixed string goes back instead.
+Prompt rules are probabilistic and an empty context block is the single
+strongest invitation to improvise. Short-circuiting makes the case impossible
+rather than unlikely, and it costs one `if`.
+
+One subtler rule earns its place: *earlier turns tell you what the user means,
+never what is true*. Retrieved rows stay visible in the transcript long after
+the topic moves on, and without that instruction the model treats a document
+retrieved on turn two as still-valid grounding on turn six — citing something
+that is no longer being retrieved at all. Conversation history and retrieved
+context look the same to the model. They have to be told apart explicitly.
+
+---
+
+### 9.12 Chunking `podcasts.txt`, and what it did to the threshold
+
+§4 calls chunking the decision that quietly determines quality. Replacing the
+ten one-line summaries with the full `podcasts.txt` records is where that stops
+being abstract.
+
+**The split itself is the easy part.** The file is already structured: one
+episode per blank-line-separated record, each with title, date, duration, host,
+guests, rating, description, highlight quote, and review. A record is exactly
+one retrievable thing, so a record is one chunk — `CharacterTextSplitter` on
+`\n\n`, `chunkSize` 1000, `chunkOverlap` 0.
+
+The size is derived, not chosen. Records run 734–883 characters and the
+splitter *merges* adjacent splits while they fit, so the number is pinned from
+both sides: at least 883 or the longest record splits mid-episode, under 1488
+or the two shortest merge.
+
+Splitting finer is tempting and wrong here. A chunk holding only the Highlights
+line is a floating quotation with no title attached: retrieving it proves a
+memorable sentence exists without saying which episode to go and listen to. The
+title has to travel with the text that gets embedded.
+
+**Two defaults that do not apply, and why the distinction is worth drawing.**
+
+The common rule of thumb is an overlap of about 10% of the chunk size. It is
+good advice for continuous prose, where a boundary is an arbitrary cut: an idea
+begins in one chunk and completes in the next, and neither retrieves well for a
+query about the part that straddles them. Overlap duplicates a little text
+across the seam so one of them does.
+
+Both halves of that reasoning fail here, and it is worth separating them because
+only one is about this data. The *semantic* half: these boundaries are not
+arbitrary, so nothing is severed and there is no seam to heal. The *mechanical*
+half is stronger and more surprising — the parameter cannot do anything at all.
+Overlap is carried forward one whole split at a time; the splitter never
+subdivides a split to create it. Every split here is a record that already fits
+`chunkSize`, so each is emitted alone and the carry-forward pops it entirely.
+`chunkOverlap: 100` returns byte-identical chunks. A knob that looks tuned and
+is inert is worse than one left at zero, because the next reader assumes the
+value was measured.
+
+`RecursiveCharacterTextSplitter` is the other standard default, and on this file
+it too produces identical output: its first separator is `\n\n`, and every piece
+that yields is already under `chunkSize`, so the recursion never runs. The two
+differ on exactly one input — a record longer than `chunkSize`:
+
+```
+CharacterTextSplitter  -> 1 chunk   1291 chars, whole record, warns
+Recursive              -> 2 chunks   917 + 373, the second starting
+                                     "Highlights: When Dr. Sharma said, ..."
+```
+
+That 373-character chunk is precisely the headless fragment this section argued
+against. So the choice is not "recursive is more robust" versus "character is
+simpler" — it is a choice about which failure you prefer when a record
+overflows, and here whole-and-oversized wins outright, because oversized costs
+nothing: 1291 characters is about 320 tokens against this model's 8191-token
+limit. `chunkSize` is not standing between the data and a model constraint. In
+this configuration it is a merge threshold, and exceeding it is survivable in a
+way that decapitating a record is not.
+
+Recursive remains the better default for prose, or for any source whose
+structure is unknown. The point is that this source's structure is known, and a
+splitter's job here is to honour it rather than to guess at it.
+
+**Then the threshold broke.** `npm run ingest` chains into `npm run eval`, and
+the eval failed immediately:
+
+```
+floor    0.3543 -> 0.2133
+ceiling  0.1687 -> 0.1308
+gap      0.1856 -> 0.0825
+```
+
+`MATCH_THRESHOLD` was 0.26 — now *above* the floor, silently dropping real
+matches. The obvious reading is that the chunks are too coarse and the fix is to
+split finer. Measuring says otherwise. Embedding the worst-scoring query against
+the same episode at four granularities:
+
+| representation | score |
+|---|---|
+| description only | 0.2094 |
+| full record (current) | 0.2132 |
+| title + description | 0.2128 |
+| title + description + highlights | 0.2241 |
+
+Flat. Granularity is not what moved the floor — the *source text* did. The old
+document was `"Time capsules (50 min): Revel in the bizarre, endearing, and
+profound discoveries that unveil the quirks of a century past."`, a single dense
+sentence. The new one is elaborate prose across seven fields. Longer, more
+discursive text spreads a document's meaning over more of the vector and scores
+lower against a short query, wherever you cut it.
+
+So document *length and style* recalibrate the threshold as surely as swapping
+`MODEL` does (§9.9). Same embedding model, same corpus size, same queries —
+different numbers.
+
+**And the eval's own constant had the same bug.** `MARGIN` was an absolute
+0.05, requiring a gap of at least 0.10 for any threshold to fit. With the gap at
+0.0825 it rejected 0.17 — which separates 0.1308 from 0.2133 cleanly — and
+printed *"the corpus has outgrown a single global cutoff"*. That diagnosis was
+false: the corpus had not grown by a single document. A constant calibrated
+against terse text was being compared to scores from discursive text, which is
+precisely the error §9.9 documents for thresholds across models, committed one
+level up in the test that exists to catch it. The margin is now a fraction of
+the measured gap, with an absolute `MIN_GAP` underneath for the case where the
+two distributions really have collapsed together.
+
+---
+
+### 9.13 A second corpus — routing, and why it is two tables
+
+Adding `movies.txt` alongside `podcasts.txt` raises two questions that look
+like configuration and are not.
+
+**Why two tables rather than a `source` column.** One table with a filter is the
+usual advice at this scale, and the metadata already carried a `source` field,
+so it was nearly free. Two things argued the other way.
+
+The first is calibration. Podcast records run 734–883 characters and movie
+records 324–678, and §9.12 established that document *shape* moves the score
+distribution as surely as a model change does. Measured separately, the two
+corpora do land in different places:
+
+| | floor | ceiling | gap | threshold |
+| --- | --- | --- | --- | --- |
+| podcasts | 0.2133 | 0.1308 | 0.0825 | 0.17 |
+| movies | 0.2448 | 0.1567 | 0.0881 | 0.20 |
+
+Not dramatically different, but different enough that one cutoff would sit
+badly for one of them — and a single table invites exactly that, because there
+is one obvious place to put one number.
+
+The second is a property of vector indexes worth knowing generally: **a filter
+does not compose cleanly with an ANN search.** An HNSW scan walks the graph to
+find the nearest `k` vectors and only then applies `where source = 'movies'`, so
+the rows discarded were part of the budget. Ask for five films and you can get
+three, not because only three matched but because the other two slots went to
+podcasts. pgvector has iterative scans to mitigate this; two tables avoid the
+question entirely. The general lesson is that filtering and approximate search
+interact, and the interaction is a silent under-return rather than an error.
+
+Chunking made the same point a third time. `chunkSize` is sized to the data
+(§9.12), and the two corpora's valid windows do not overlap — `[883, 1488)` for
+podcasts, `[678, 753)` for movies. Reusing 1000 on movies merges the two
+shortest films into one chunk that retrieves as neither. Nothing warns. Almost
+every parameter in this app turns out to belong to a corpus rather than to the
+app, which is why `corpora.js` exists.
+
+**Routing.** With two libraries, a question has to reach the right one, and
+"space" is a legitimate question for both. The app runs a cheap classification
+before anything is embedded: `podcasts`, `movies`, or `unclear`. On `unclear` it
+returns a fixed question and stops — nothing embedded, nothing searched, no
+answerer call.
+
+Three properties are worth copying:
+
+- **Anything unrecognised becomes `unclear`.** A refusal, an answer instead of a
+  label, a truncated word, an invented third library — all land on the branch
+  that asks the user rather than the branch that silently searches the wrong
+  corpus. Wrong-corpus answers are the dangerous failure here, because they come
+  back fluent, grounded, and completely confident.
+- **No stored mode.** The router reads the last ten turns, so answering "movies"
+  once keeps holding, and "any podcasts about that?" switches cleanly, with no
+  state that can get stuck and no way for the transcript to disagree with it.
+- **It is measured.** Fourteen labelled conversations, including ambiguous ones
+  that must come back `unclear`. A router that never says `unclear` scores well
+  on a naive accuracy check while quietly guessing on every question that spans
+  both libraries — the exact behaviour the feature exists to prevent. The eval
+  calls the real `route()`, not a copy, which is why it lives in its own file
+  rather than inside browser-only `rag.js`.
+
+**The bug the router eval caught on its first run**, and the reason to write the
+ambiguous cases at all: `"who hosts the one about glaciers"` routed to *movies*.
+Both signals point at podcasts — "host" is an explicit format word, and
+"glaciers" is in the podcast blurb the router is given. Asked to explain itself,
+the model said:
+
+> the user's question about a host indicates they are referring to podcasts, but
+> since the previous turn was about movies, I will stay with that library
+
+There was no previous turn. It was a one-message conversation. The prompt told
+the model to stay with the library recent turns were about, and the user message
+was framed as `Conversation:` — so on turn one the model **invented the history
+the framing implied, then deferred to it over the evidence in front of it.**
+
+The fix is structural rather than a firmer instruction: turn one is framed as
+`Message:` instead of `Conversation:`, so there is no history to defer to. Same
+shape as the condenser's turn-one special case, which skips its call because
+there is nothing to resolve against. Here there is nothing to continue from.
+
+The general lesson is that **prompt framing is not cosmetic.** A heading that
+implies context the model does not have will be filled in, confidently, and the
+invention will look like reasoning. It is worth asking a misbehaving classifier
+to explain itself; this took one call to diagnose and would have been very hard
+to guess.
+
+---
+
+### 9.14 Two honest caveats that remain
 
 The OpenAI key still ships to the browser (9.3). Fine for local practice, not
 for anything deployed — move the embedding call into a Supabase Edge Function
 before this goes anywhere public.
+
+**The condenser is inside the retrieval path and outside the eval.** `eval.js`
+embeds hand-written standalone queries; the running app embeds *condensed*
+ones. That gap was written here as a theoretical caveat and then turned out to
+be real, twice, within an hour of the chat being wired up:
+
+- Asked a follow-up whose answer was already in the transcript, the condenser
+  *answered* it — emitting 240 characters of prose as the "search query". It
+  retrieved well, which is what made it dangerous: the query was now built from
+  the assistant's own prior output, so an earlier mistake would become the
+  search that confirms it. Fixed by flattening history into one user message
+  (role-tagged turns invite the model to take a turn) plus a hard length cap in
+  code, because a prompt rule is a tendency and a length check is a guarantee.
+- The condenser appended the word *podcast*. `"competitive cheese rolling"`
+  scores 0.13 and is correctly refused; `"competitive cheese rolling podcast"`
+  scores 0.27 and sails past the threshold. A word describing every document
+  equally adds nothing to tell them apart and lifts every score together — it
+  moves the ceiling, and the ceiling is half of what the threshold was measured
+  against. A vocabulary line in a prompt is now load-bearing for calibration,
+  and nothing in the eval would have caught it.
+- Then the same failure arrived from the *other* direction, and the fix had to
+  change shape. Adding the second corpus, `"a film about competitive cheese
+  rolling"` returned four films. The condenser had added nothing — the user
+  typed "film", and the prompt only forbade *adding* it. Measured against the
+  film corpus:
+
+  ```
+  "competitive cheese rolling"               0.1597  -> refused
+  "a film about competitive cheese rolling"  0.3745  -> four hits
+  ```
+
+  Three words of format vocabulary moved the top score by more than the whole
+  measured gap between floor and ceiling. Two rewordings of the prompt both
+  failed to remove them, for a reason worth knowing: the model reads such a
+  message as *already standalone* and returns it unchanged, so the instruction
+  never engages. The fix is `stripStopWords`, a regex applied to whatever the
+  condenser returns — the same move as `MAX_QUERY_CHARS`, and the same lesson.
+  **When a prompt rule is load-bearing, enforce it in code and keep the prompt
+  rule for what code cannot do** — here, stopping the model adding the word in
+  the first place.
+
+Both are fixed. Neither was found by the eval; both were found by running the
+thing and reading the intermediate values, which is why `ask()` returns the
+condensed query and the matches alongside the reply. The real fix is an eval
+whose positive queries arrive as second turns of a conversation, and whose
+negatives are condensed before being embedded, so the numbers describe the
+pipeline that actually runs. Until that exists, the honest statement is that
+the calibration covers the retrieval step, and the condenser is now
+better-tested than it was but still not measured.
+
+**Top-k retrieval cannot answer a superlative**, and that is structural rather
+than a bug to fix. "Which episode is rated highest?" retrieves the five chunks
+most similar to that sentence — a question no episode's text is about — and both
+5.0-rated episodes can sit outside the five. The answerer is instructed to scope
+every comparison to what it was given and never to make a claim about the
+library as a whole. That yields an honest answer, not a complete one. Aggregate
+questions want a `SELECT ... ORDER BY rating`, which is a different tool
+entirely; §6 is where that thread continues.
 
 ---
 
