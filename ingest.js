@@ -18,6 +18,11 @@ const content = [
   "Mysteries of the deep: exploring uncharted ocean caves.",
   "Rediscovering lost melodies: the rebirth of vinyl culture.",
   "Tales from the tech frontier: decoding AI ethics.",
+  "The soundscape of silence (30 min): Traverse the globe with sonic explorers to find the world's most serene and silent spots.",
+  "Decoding dreams (1 hr 22 min): Step into the realm of the subconscious, deciphering the intricate narratives woven by our dreams.",
+  "Time capsules (50 min): Revel in the bizarre, endearing, and profound discoveries that unveil the quirks of a century past.",
+  "Frozen in time (1 hr 40 min): Embark on an icy expedition, unearthing secrets hidden within the majestic ancient glaciers.",
+  "Songs of the Sea (1 hr): Dive deep with marine biologists to understand the intricate whale songs echoing in our vast oceans.",
 ];
 
 const {
