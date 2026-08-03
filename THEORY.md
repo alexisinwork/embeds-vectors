@@ -955,7 +955,71 @@ to guess.
 
 ---
 
-### 9.14 Two honest caveats that remain
+### 9.14 The threshold that cannot exist, and what to do instead
+
+Asked about Jeff Bezos, then Elon Musk, the app recommended episodes. Neither
+name appears anywhere in either corpus. It had said *"Beyond Mars aligns with the
+innovative spirit often associated with figures like Jeff Bezos"* — a sentence
+with no support in the retrieved row at all.
+
+The first instinct is to raise the threshold. Measure first:
+
+| query | podcast corpus | in the corpus? |
+| --- | --- | --- |
+| "what people buried 100 years ago" | 0.2133 | **yes** — this is the floor |
+| "jeff bezos" | 0.1766 | no |
+| "elon musk" | 0.2642 | no |
+| "SpaceX rocket launches" | 0.3028 | no |
+
+**The gap is inverted.** Two queries with no counterpart in the corpus outscore
+the worst true match, so every threshold either admits them or rejects a real
+answer. There is no number. §9.10 said an empty gap is a finding rather than a
+tuning problem; this is what that looks like when it actually happens.
+
+**Why the eval said the ceiling was 0.1308.** Every negative in it was
+*far-field* — taxes, sourdough, javascript. Those measure how a corpus scores
+against text from another world, which is not the question anyone's users ask. A
+threshold validated on far-field noise tells you nothing about near-field noise,
+and near-field is where real queries live. **If your negatives are all obviously
+absurd, your ceiling is an underestimate and you will not know it.**
+
+**Why no threshold can work here.** Section 2 says embeddings capture aboutness
+better than negation or precise conditions. Entity presence belongs on that list.
+"Elon Musk" genuinely *is* about space and technology, so it lands in the space
+and technology neighbourhood — where this corpus lives. The retrieval is not
+wrong about topic. It is blind to the entity being absent, and cosine distance
+has no way to express "about the right subject, but does not contain the thing
+you named."
+
+**The fix is a stage, not a number.** A cheap call filters the retrieved rows
+before the answerer sees them; nothing survives, and the fixed `noMatchReply`
+goes back. This is reranking (§6) in its smallest useful form, and it pays for
+itself on ordinary queries too — "whale communication" retrieves five episodes
+and the gate keeps the one that is actually about whale song.
+
+**Three failed prompt fixes, and what they teach.** The obvious cheaper route was
+a rule in the answerer telling it to refuse. Three wordings, three failures — it
+would refuse and then recommend anyway:
+
+> The collection has nothing on Elon Musk. However, you might enjoy "Tales from
+> the Tech Frontier"...
+
+The rule was not weak; it was outranked. That prompt's entire framing is *here
+are five documents, recommend two*, and a clause asking it to sometimes not
+recommend contradicts the frame it is embedded in. **When a rule fights its
+prompt's central instruction, the prompt wins.** Filtering upstream removes the
+choice rather than arguing with it — the same move as `stripStopWords` in §9.15
+below, and the same one as short-circuiting to a fixed string when nothing
+clears the threshold. Three failures in a row is the signal to stop rewording
+and change the shape.
+
+The rule stays in the answerer anyway, because the gate fails open on an
+unparseable reply and on that path it is the only defence left. Layers, not
+replacements.
+
+---
+
+### 9.15 Two honest caveats that remain
 
 The OpenAI key still ships to the browser (9.3). Fine for local practice, not
 for anything deployed — move the embedding call into a Supabase Edge Function

@@ -27,6 +27,7 @@ import supabase from './supabaseClient.js';
 import { MODEL } from './embeddingModel.js';
 import { CORPORA, requireThreshold } from './corpora.js';
 import { route, UNCLEAR } from './router.js';
+import { keepRelevant } from './relevance.js';
 import {
   CHAT_MODEL,
   CLARIFY_REPLY,
@@ -34,6 +35,7 @@ import {
   answererSystem,
   noMatchReply,
   stripStopWords,
+  isFixedReply,
   transcript,
   HISTORY_LIMIT,
 } from './chatModel.js';
@@ -127,14 +129,25 @@ function contextBlock(matches, corpus) {
  * One conversational turn. Takes the transcript ending in the user's message,
  * returns the reply plus what it was grounded in.
  *
- * `domain`, `matches` and `query` come back for observability: they are what you
- * look at when an answer is wrong, to tell "routed to the wrong library" apart
- * from "retrieval found the wrong rows" apart from "retrieval was fine and the
- * model misread them" — three failures with nothing in common except how they
- * look on screen.
+ * `domain`, `query`, `retrieved` and `matches` come back for observability: they
+ * are what you look at when an answer is wrong, to tell "routed to the wrong
+ * library" from "retrieval found the wrong rows" from "the gate threw away good
+ * rows" from "everything was fine and the model misread it" — four failures with
+ * nothing in common except how they look on screen. `retrieved` is what cleared
+ * the threshold and `matches` is what survived the relevance gate; the two
+ * differing is the gate doing its job.
  */
 export async function ask(conversation) {
-  const domain = await route(openai, conversation);
+  // The router and condenser resolve the latest message against earlier turns,
+  // and the app's own fixed replies carry nothing to resolve against — see
+  // isFixedReply for the query a no-match message once produced. The answerer
+  // below still sees the unfiltered transcript, so a refusal stays part of the
+  // conversation.
+  const meaningful = conversation.filter(
+    (message) => message.role === 'user' || !isFixedReply(message.content)
+  );
+
+  const domain = await route(openai, meaningful);
 
   // Nothing is embedded and nothing is searched on this branch. The question is
   // the whole answer.
@@ -143,14 +156,27 @@ export async function ask(conversation) {
   }
 
   const corpus = CORPORA[domain];
-  const query = await condense(conversation, corpus);
-  const matches = await retrieve(query, corpus);
+  const query = await condense(meaningful, corpus);
+  const retrieved = await retrieve(query, corpus);
 
   // Nothing cleared the threshold. Calling the model here would mean asking it
   // to ground an answer in an empty context, which is precisely the prompt that
   // produces a confident invention.
+  if (!retrieved.length) {
+    return { reply: noMatchReply(corpus), domain, retrieved, matches: retrieved, query };
+  }
+
+  // Clearing the threshold is not the same as being relevant. "elon musk"
+  // outscores the worst true match against a corpus containing nothing about
+  // him, and no cutoff separates those two facts — see relevanceSystem.
+  const matches = await keepRelevant(openai, query, retrieved, corpus);
+
+  // Same short-circuit, one stage later and for a different reason: rows were
+  // found, none of them answer the question. Handing them to the answerer is
+  // what produced "the collection has nothing on Elon Musk, however you might
+  // enjoy...", because a model given documents will find a use for them.
   if (!matches.length) {
-    return { reply: noMatchReply(corpus), domain, matches, query };
+    return { reply: noMatchReply(corpus), domain, retrieved, matches, query };
   }
 
   const response = await openai.chat.completions.create({
@@ -167,5 +193,5 @@ export async function ask(conversation) {
     ],
   });
 
-  return { reply: response.choices[0].message.content.trim(), domain, matches, query };
+  return { reply: response.choices[0].message.content.trim(), domain, retrieved, matches, query };
 }

@@ -17,12 +17,14 @@ rows only — never from the model's own knowledge. When a question fits either
 library the router says so and the app asks which one, rather than guessing:
 
 ```
-route → unclear ─────────────────────────────► "movies or podcasts?"
-      → podcasts | movies → condense → retrieve → answer
-                                   └─ nothing found → "not in this library"
+route → unclear ────────────────────────────────────────► "movies or podcasts?"
+      → podcasts | movies → condense → retrieve → gate → answer
+                                   │                │
+                     nothing above threshold   nothing relevant
+                                   └────────────────┴───────────► "not in this library"
 ```
 
-Two of the three exits never reach the answerer. A model asked to respond with
+Three of the four exits never reach the answerer. A model asked to respond with
 no grounding writes something fluent and invented, and that output is
 indistinguishable from a real answer.
 
@@ -45,14 +47,15 @@ with `npm run eval`.
 | `ingest.js` + `chunk.js` | Node | `service_role` | yes — bypasses RLS |
 | `eval.js` | Node | publishable | no — read-only |
 | `rag.js` + `index.js` + `config.js` + `supabaseClient.js` | Browser | publishable | no — read-only |
-| `corpora.js`, `embeddingModel.js`, `chatModel.js`, `router.js` | both | — | — |
+| `corpora.js`, `embeddingModel.js`, `chatModel.js`, `router.js`, `relevance.js` | both | — | — |
 
-`rag.js` is the pipeline (route → condense → retrieve → answer) and holds no
-DOM; `index.js` owns the transcript and rendering and makes no API calls. The
+`rag.js` is the pipeline (route → condense → retrieve → gate → answer) and holds
+no DOM; `index.js` owns the transcript and rendering and makes no API calls. The
 chat added generation on top of retrieval without changing the read-only story:
 the conversation lives in browser memory and nothing is written back.
 
-`router.js` is separate from `rag.js` only so that `eval.js` can reach it.
+`router.js` and `relevance.js` are separate from `rag.js` only so `eval.js` can
+reach them.
 `rag.js` imports `config.js` and `supabaseClient.js`, which read
 `import.meta.env` and load only under Vite, so a router living there would be
 unreachable from Node and the only way to test it would be a second copy — one
@@ -238,6 +241,34 @@ as already standalone and returns it untouched. `stripStopWords` in
 guarantee. The prompt rule stays anyway, because it also stops the model
 *adding* these words, which a regex cannot do.
 
+**The relevance gate.** Clearing the threshold is not the same as being
+relevant, and the difference is not something a threshold can be tuned to fix:
+
+```
+"what people buried 100 years ago"   0.2133   <- a real match, the podcast floor
+"elon musk"                          0.2642
+"SpaceX rocket launches"             0.3028
+```
+
+Nothing in the corpus concerns either of the last two, and both outscore the
+worst true match — the gap is *inverted*, so no cutoff admits the first and
+rejects the others. Embeddings encode aboutness, and "Elon Musk" really is about
+space and technology; retrieval is not wrong about topic, it is blind to the
+entity being absent.
+
+So a cheap call filters the retrieved rows before the answerer sees them, and an
+empty result short-circuits to `noMatchReply`. This is reranking (`THEORY.md`
+§6) in its smallest useful form. It also sharpens ordinary answers — "whale
+communication" retrieves five episodes and keeps one.
+
+Doing this in the answerer's prompt instead was tried three times and failed
+three times: it would refuse and then recommend anyway ("the collection has
+nothing on Elon Musk. However, you might enjoy..."), because that prompt's whole
+framing is to recommend from what it is handed, and a clause asking it not to
+fights the frame and loses. Filtering first removes the choice rather than
+arguing with it. The named-entity rule survives in `ANSWERER_SYSTEM` as a
+backstop, because the gate fails open on an unparseable reply.
+
 **Grounding.** The answerer may use only the retrieved rows. When nothing
 clears the threshold the model is never called at all — a fixed reply goes back
 instead, because asking a model to ground an answer in an empty context is
@@ -274,6 +305,17 @@ the measured movies floor 0.2448 → 0.3022 and the recommended threshold 0.20 �
 0.23, because the hardest document simply stops being measured. An uncovered
 document does not just go untested; it biases the threshold upward and starts
 dropping real matches.
+
+**The negatives above are all far-field** — taxes, sourdough, javascript — and a
+threshold measured against those does not bound near-field noise. A separate
+**grounding** section covers that: queries naming things absent from the corpus
+which nonetheless clear the threshold, asserting the relevance gate clears them
+out, plus real matches asserting it does not. Both directions are needed, since
+a gate that returned nothing for everything would pass a refusal-only check
+while making the app useless.
+
+Those near-miss queries are deliberately *not* threshold negatives. Adding them
+would report an unfixable failure and recommend a threshold that cannot exist.
 
 **The router is measured too**, against fourteen labelled conversations —
 format-word cases, multi-turn stickiness, a switch that must actually switch,

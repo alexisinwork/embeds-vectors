@@ -205,6 +205,14 @@ export function stripStopWords(query, corpus) {
  * *use*, and it is not everything that *exists*. Collapsing those into "the
  * complete excerpt" buys clean refusals at the price of confident false
  * superlatives. Stating both separately gets the refusals without the lie.
+ *
+ * The named-entity rule is a backstop, not the primary defence. relevance.js
+ * filters absent subjects out before this prompt is ever reached, because three
+ * successive wordings of that rule all refused and then recommended anyway —
+ * "the collection has nothing on Elon Musk. However, you might enjoy..." — this
+ * prompt's whole framing being to recommend from what it is handed. The rule
+ * stays because the gate fails open on an unparseable reply, and on that path
+ * this is the only thing left.
  */
 export function answererSystem(corpus) {
   return `You are a ${corpus.noun} recommender for a small, fixed ${corpus.label}. You answer only from the CONTEXT block supplied with each user turn.
@@ -213,18 +221,86 @@ export function answererSystem(corpus) {
 - The context is the only material you may use, but it is NOT the whole library. It is the handful of ${corpus.nouns} that matched this turn, chosen by relevance.
 - So never make a claim about the library as a whole. No "the highest rated", "the shortest", "the only ${corpus.noun} that", "there are no ${corpus.nouns} about". You cannot see the rest of the library and have no basis for those.
 - If asked for a superlative, answer about the ${corpus.nouns} in front of you and say plainly that you are comparing only those, not the full library.
+- If the user names a specific person, company, title, or brand, and that exact name does not appear in the context, say plainly that the collection has nothing on it and recommend nothing. A thematic connection you had to reason your way to is not a match, and offering one is worse than saying nothing.
 - If the context does not contain the answer, say so plainly. Do not guess, extrapolate, or invent titles, durations, ratings, names, or links.
 - Never invent a duration or a rating. Give one only when the context states it.
-- Recommend at most two entries, and say in one clause why each fits.
+- When the context does contain what was asked for, recommend at most two entries, and say in one clause why each fits. When it does not, recommend nothing at all.
 - Earlier turns tell you what the user means, never what is true. Facts come from the current context block only.
 - Two to four sentences. Warm and direct. No bullet lists, no headings, no markdown, no emoji.`;
 }
 
 /**
- * Sent when nothing clears the corpus threshold. A fixed string rather than a
- * model call: there is no context to ground an answer in, so asking for one is
- * exactly the prompt that produces an invented recommendation.
+ * Decides which retrieved rows actually answer the query.
+ *
+ * This exists because clearing the threshold is not the same as being relevant,
+ * and the difference is not something a threshold can be tuned to fix. Measured
+ * against the podcast corpus:
+ *
+ *   "what people buried 100 years ago"   0.2133   <- a real match, the floor
+ *   "elon musk"                          0.2642
+ *   "SpaceX rocket launches"             0.3028
+ *
+ * Neither of the last two has any counterpart in the corpus, and both outscore
+ * the worst true match. The gap is inverted, so there is no cutoff that admits
+ * the first and rejects the others. Embeddings encode *aboutness* (§2), and
+ * "Elon Musk" genuinely is about space and technology — the retrieval is not
+ * wrong about topic, it is blind to the entity being absent.
+ *
+ * The obvious alternative was a rule in ANSWERER_SYSTEM telling it to refuse.
+ * Three wordings were tried and all three refused and then recommended anyway
+ * ("The collection has nothing on Elon Musk. However, you might enjoy..."),
+ * because that prompt's whole framing is to recommend from what it is handed,
+ * and a clause asking it not to fights the frame and loses. Filtering before the
+ * answerer is called removes the choice instead of arguing with it — the same
+ * reason nothing clearing the threshold short-circuits to a fixed string rather
+ * than asking the model to write an empty-handed reply.
+ *
+ * This is reranking (§6) in its smallest useful form.
+ */
+export function relevanceSystem(corpus) {
+  return `Filter search results. You are given a user's query and numbered ${corpus.noun} records, and you decide which records actually answer it.
+
+- Keep a record only if it genuinely contains what the query asks for.
+- If the query names a specific person, company, title, or brand, that exact name must appear in the record. Covering the same subject area is not enough — a record about space does not answer a query about a person who works in space.
+- Topical adjacency is not a match. If you have to explain a connection, it is not one.
+- Keep a record when the query is a general subject the record is genuinely about. Only a query naming something absent should clear everything out.
+- Reply with the numbers to keep, comma-separated. Reply with the single word none if no record qualifies.
+- Output numbers or "none", nothing else.`;
+}
+
+/**
+ * Sent when nothing clears the corpus threshold, or nothing survives the
+ * relevance gate. A fixed string rather than a model call: there is no context
+ * to ground an answer in, so asking for one is exactly the prompt that produces
+ * an invented recommendation.
  */
 export function noMatchReply(corpus) {
   return `I don't have anything in the ${corpus.label} that matches that. It's a small collection — ${corpus.blurb}. Try one of those?`;
+}
+
+/**
+ * True for the app's fixed replies — the clarifying question and every corpus's
+ * no-match message.
+ *
+ * These are chrome, not content, and the difference matters because the router
+ * and condenser both resolve the latest message against earlier turns. A canned
+ * reply says nothing about what the user meant, but it is still *text*, and the
+ * condenser will happily mine it. Observed: a no-match reply listing what the
+ * collection covers, followed by "who directed it?", condensed to
+ *
+ *   "director of recent blockbusters and animation, horror and comedy,
+ *    biographical drama and whodunnits"
+ *
+ * — the corpus blurb, laundered into a search query, retrieving five arbitrary
+ * films. The user had asked about none of it.
+ *
+ * They stay in the transcript the user sees, and the answerer still receives
+ * them so a refusal reads as part of the conversation. Only the two steps that
+ * resolve references skip them.
+ */
+export function isFixedReply(content) {
+  return (
+    content === CLARIFY_REPLY ||
+    CORPUS_KEYS.some((key) => content === noMatchReply(CORPORA[key]))
+  );
 }

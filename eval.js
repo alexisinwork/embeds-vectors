@@ -35,6 +35,7 @@ import { createClient } from '@supabase/supabase-js';
 import { MODEL } from './embeddingModel.js';
 import { CORPORA, CORPUS_KEYS } from './corpora.js';
 import { route, UNCLEAR } from './router.js';
+import { keepRelevant } from './relevance.js';
 
 /**
  * Queries that SHOULD find a specific document, paired with a substring that
@@ -206,6 +207,45 @@ const ROUTES = [
     ],
     'movies',
   ],
+];
+
+/**
+ * Queries that clear a threshold but must not reach the answerer, paired with
+ * ones that must survive.
+ *
+ * This section exists because the negative sets above are all *far-field* —
+ * taxes, sourdough, javascript — and a threshold measured against those does not
+ * bound near-field noise at all. Measured against the podcast corpus:
+ *
+ *   "what people buried 100 years ago"   0.2133   <- the floor, a real match
+ *   "elon musk"                          0.2642
+ *   "SpaceX rocket launches"             0.3028
+ *
+ * Neither of the last two has any counterpart in the corpus, and both outscore
+ * the worst true match. The gap is inverted; no cutoff admits the first and
+ * rejects the others. So this is deliberately *not* measured as a threshold
+ * negative — adding these to `negatives` would report an unfixable failure and
+ * suggest a number that cannot exist. What is testable is the defence: the
+ * relevance gate must clear them out before the answerer sees them.
+ *
+ * The `keep` cases are as load-bearing as the `none` ones. A gate that returned
+ * nothing for everything would refuse every absent entity and pass a
+ * refusal-only check while making the app useless.
+ */
+const GROUNDING = [
+  ['elon musk', 'podcasts', 'none'],
+  ['jeff bezos', 'podcasts', 'none'],
+  ['jeff bezos', 'movies', 'none'],
+  ['Taylor Swift', 'podcasts', 'none'],
+  ['the Titanic', 'podcasts', 'none'],
+  ['SpaceX rocket launches', 'podcasts', 'none'],
+
+  ['whale communication', 'podcasts', 'keep'],
+  ['glacier expedition', 'podcasts', 'keep'],
+  ['hosted by Danielle Mitchell', 'podcasts', 'keep'],
+  ['the making of the atomic bomb', 'movies', 'keep'],
+  ['Benoit Blanc detective', 'movies', 'keep'],
+  ['Ken and Barbie Land', 'movies', 'keep'],
 ];
 
 /**
@@ -443,12 +483,62 @@ async function evaluateRouter() {
   console.log(`\naccuracy   ${correct}/${ROUTES.length}`);
 }
 
+/**
+ * Exercises the real keepRelevant() from relevance.js against rows that really
+ * did clear the threshold, so the gate is measured on the input it actually
+ * sees rather than on a hand-built fixture.
+ */
+async function evaluateGrounding() {
+  console.log(`\n${'='.repeat(70)}\nGROUNDING — what survives the relevance gate\n${'='.repeat(70)}\n`);
+
+  let correct = 0;
+
+  for (const [query, key, expected] of GROUNDING) {
+    const corpus = CORPORA[key];
+
+    const embedding = await openai.embeddings.create({ model: MODEL, input: query });
+    const { data: retrieved, error } = await supabase.rpc(corpus.fn, {
+      query_embedding: embedding.data[0].embedding,
+      match_threshold: corpus.threshold,
+      match_count: 5,
+    });
+    if (error) throw error;
+
+    const kept = await keepRelevant(openai, query, retrieved, corpus);
+    const actual = kept.length ? 'keep' : 'none';
+    const ok = actual === expected;
+    if (ok) correct++;
+    else {
+      failures.push(
+        expected === 'none'
+          ? `grounding: "${query}" (${key}) reached the answerer with ` +
+            `${kept.length} row(s) — nothing in the corpus is about it`
+          : `grounding: "${query}" (${key}) was cleared out entirely — the gate ` +
+            `is dropping real matches`
+      );
+    }
+
+    // A 'none' case that retrieved nothing passes without testing anything: the
+    // threshold caught it before the gate was reached. Worth seeing, because it
+    // means that row of the table is currently vacuous.
+    const vacuous = expected === 'none' && retrieved.length === 0 ? '  (threshold caught it first)' : '';
+
+    console.log(
+      `  ${ok ? 'ok  ' : 'FAIL'}  ${key.padEnd(9)} ${String(retrieved.length).padStart(2)} retrieved ` +
+        `-> ${String(kept.length).padStart(2)} kept   want=${expected.padEnd(4)} "${query}"${vacuous}`
+    );
+  }
+
+  console.log(`\naccuracy   ${correct}/${GROUNDING.length}`);
+}
+
 async function main() {
   for (const key of CORPUS_KEYS) {
     await evaluateCorpus(CORPORA[key]);
   }
 
   await evaluateRouter();
+  await evaluateGrounding();
 
   if (failures.length) {
     console.error(`\n${'='.repeat(70)}\nFAIL`);
@@ -456,7 +546,10 @@ async function main() {
     process.exit(1);
   }
 
-  console.log('\nOK — every threshold sits clear of both ends, and the router agrees with its labels.');
+  console.log(
+    '\nOK — thresholds sit clear of both ends, the router agrees with its labels, ' +
+      'and the gate keeps real matches while clearing out absent subjects.'
+  );
 }
 
 main().catch((error) => {
