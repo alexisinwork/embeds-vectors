@@ -1159,6 +1159,11 @@ entirely; §6 is where that thread continues.
 
 ## 11. Related reading in this repo
 
+- `../PopChoice/THEORY.md` — the companion to this document. Same vector store,
+  the opposite problem: a recommender always returns something, so it has no
+  threshold to calibrate and lives or dies on ranking instead. Covers rank
+  fusion, group choice as a voting problem, and why averaging several people's
+  embeddings lands nowhere.
 - `../HuggingFaceDemo/THEORY.md` — encoder-only models (the architecture behind
   embeddings) versus the decoder and diffusion families.
 - `../AskGenie/THEORY.md` — grounding via web search, the other route to giving
