@@ -128,6 +128,9 @@ export function condenserSystem(corpus) {
 - Never answer the question. You produce a search query and nothing else, even when the conversation already contains the answer.
 - Resolve every pronoun and reference against the conversation ("the shorter one" becomes the subject it points to).
 - If the latest message only picks a library ("movies", "podcasts please"), it is answering a clarifying question, not asking a new one. Build the query from the subject the user asked about earlier, never from the word they picked.
+- A person named as the one being recommended *for* — "something my dad would love", "what would Jeff Bezos enjoy" — describes a taste, not a subject. Leave their name out of the query entirely and use the subjects they are known for instead ("what would Jeff Bezos enjoy" becomes "space exploration and technology"). A person named as the subject — "an episode about Jeff Bezos", "who interviewed him" — stays in the query.
+- Once the conversation is about recommending for someone's taste, a later bare mention of a different person continues that framing: after "what would Jeff Bezos like", the message "what about Elon Musk?" asks what Elon Musk would like, so it becomes his subjects and not his name.
+- When the user narrows to a new topic, that topic is the query. Do not carry earlier subjects along beside it.
 - Keep the user's own topic words. They carry the semantic signal.
 - Do not add topics the user never raised.
 - Never include the words ${corpus.stopWords.join(', ')} — drop them even when the user typed them. Every entry in the index is a ${corpus.noun}, so those words describe all of them equally and only make unrelated queries look like matches.
@@ -261,9 +264,10 @@ export function relevanceSystem(corpus) {
   return `Filter search results. You are given a user's query and numbered ${corpus.noun} records, and you decide which records actually answer it.
 
 - Keep a record only if it genuinely contains what the query asks for.
-- If the query names a specific person, company, title, or brand, that exact name must appear in the record. Covering the same subject area is not enough — a record about space does not answer a query about a person who works in space.
+- If the query is asking *about* a specific person, company, title, or brand, that exact name must appear in the record. Covering the same subject area is not enough — a record about space does not answer a query about a person who works in space.
+- Judge the query you are given, not the conversation behind it. A query that is a plain subject ("space exploration and technology", "AI ethics") is a subject query, however it came to be phrased that way, and is answered by records about that subject.
 - Topical adjacency is not a match. If you have to explain a connection, it is not one.
-- Keep a record when the query is a general subject the record is genuinely about. Only a query naming something absent should clear everything out.
+- Keep a record when the query is a general subject the record is genuinely about. Only a query asking about something absent should clear everything out.
 - Reply with the numbers to keep, comma-separated. Reply with the single word none if no record qualifies.
 - Output numbers or "none", nothing else.`;
 }

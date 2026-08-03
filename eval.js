@@ -36,6 +36,8 @@ import { MODEL } from './embeddingModel.js';
 import { CORPORA, CORPUS_KEYS } from './corpora.js';
 import { route, UNCLEAR } from './router.js';
 import { keepRelevant } from './relevance.js';
+import { condense } from './condense.js';
+import { isFixedReply } from './chatModel.js';
 
 /**
  * Queries that SHOULD find a specific document, paired with a substring that
@@ -246,6 +248,69 @@ const GROUNDING = [
   ['the making of the atomic bomb', 'movies', 'keep'],
   ['Benoit Blanc detective', 'movies', 'keep'],
   ['Ken and Barbie Land', 'movies', 'keep'],
+];
+
+/**
+ * Conversations paired with what the condensed query must and must not contain.
+ *
+ * The condenser sits inside the retrieval path and was for a long time the only
+ * stage with nothing measuring it. It produced three user-visible bugs in a row,
+ * each found by hand in the running app — see the header of condense.js. This
+ * section is the answer to that.
+ *
+ * Assertions are on substrings rather than exact strings on purpose. The exact
+ * phrasing is the model's business and will drift; what must hold is that the
+ * user's subject survives and that things which have no business in a search
+ * query stay out of it.
+ */
+const CONDENSING = [
+  {
+    label: 'a taste proxy is not a search subject',
+    corpus: 'podcasts',
+    turns: ['recommend me something Jeff Bezos would love', 'podcasts'],
+    forbid: ['bezos'],
+    require: ['space'],
+  },
+  {
+    label: 'a person named as the subject stays in the query',
+    corpus: 'podcasts',
+    turns: ['is there an episode about Jeff Bezos'],
+    require: ['bezos'],
+  },
+  {
+    label: 'a new topic replaces the old one rather than joining it',
+    corpus: 'podcasts',
+    turns: ['recommend me something Jeff Bezos would love', 'podcasts', 'AI ethics'],
+    forbid: ['bezos', 'space'],
+    require: ['ai'],
+  },
+  {
+    label: 'the corpus blurb never becomes the query',
+    corpus: 'movies',
+    turns: [
+      'something about space',
+      "I don't have anything in the film library that matches that. It's a small collection — recent cinema — blockbusters and animation, horror and comedy, biographical drama and whodunnits. Try one of those?",
+      'who directed it?',
+    ],
+    forbid: ['whodunnit', 'blockbuster'],
+  },
+  {
+    label: 'the condenser rewrites rather than answers',
+    corpus: 'movies',
+    turns: [
+      'who directed Oppenheimer',
+      'Christopher Nolan directed Oppenheimer.',
+      'and how long is it?',
+    ],
+    forbid: ['nolan'],
+    require: ['oppenheimer'],
+  },
+  {
+    label: 'stop words come out even when the user typed them',
+    corpus: 'movies',
+    turns: ['a film about competitive cheese rolling', 'yes', 'that one'],
+    forbid: ['film', 'movie'],
+  },
 ];
 
 /**
@@ -532,12 +597,56 @@ async function evaluateGrounding() {
   console.log(`\naccuracy   ${correct}/${GROUNDING.length}`);
 }
 
+/**
+ * Exercises the real condense() from condense.js.
+ *
+ * Filters fixed replies exactly as rag.js does, so a case can include one in its
+ * turns and still measure what the app would actually send.
+ */
+async function evaluateCondensing() {
+  console.log(`\n${'='.repeat(70)}\nCONDENSING — what actually gets embedded\n${'='.repeat(70)}\n`);
+
+  let correct = 0;
+
+  for (const { label, corpus: key, turns, require = [], forbid = [] } of CONDENSING) {
+    const conversation = turns.map((content, index) => ({
+      role: index % 2 === 0 ? 'user' : 'assistant',
+      content,
+    }));
+
+    const meaningful = conversation.filter(
+      (message) => message.role === 'user' || !isFixedReply(message.content)
+    );
+
+    const query = await condense(openai, meaningful, CORPORA[key]);
+    const lower = query.toLowerCase();
+
+    const missing = require.filter((word) => !lower.includes(word));
+    const present = forbid.filter((word) => lower.includes(word));
+    const ok = !missing.length && !present.length;
+    if (ok) correct++;
+
+    if (missing.length) {
+      failures.push(`condensing (${label}): ${JSON.stringify(query)} is missing ${missing.join(', ')}`);
+    }
+    if (present.length) {
+      failures.push(`condensing (${label}): ${JSON.stringify(query)} still contains ${present.join(', ')}`);
+    }
+
+    console.log(`  ${ok ? 'ok  ' : 'FAIL'}  ${label}`);
+    console.log(`        ${JSON.stringify(query)}`);
+  }
+
+  console.log(`\naccuracy   ${correct}/${CONDENSING.length}`);
+}
+
 async function main() {
   for (const key of CORPUS_KEYS) {
     await evaluateCorpus(CORPORA[key]);
   }
 
   await evaluateRouter();
+  await evaluateCondensing();
   await evaluateGrounding();
 
   if (failures.length) {
@@ -548,7 +657,8 @@ async function main() {
 
   console.log(
     '\nOK — thresholds sit clear of both ends, the router agrees with its labels, ' +
-      'and the gate keeps real matches while clearing out absent subjects.'
+      'the condenser embeds what the user asked for, and the gate keeps real ' +
+      'matches while clearing out absent subjects.'
   );
 }
 

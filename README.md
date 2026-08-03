@@ -47,21 +47,25 @@ with `npm run eval`.
 | `ingest.js` + `chunk.js` | Node | `service_role` | yes — bypasses RLS |
 | `eval.js` | Node | publishable | no — read-only |
 | `rag.js` + `index.js` + `config.js` + `supabaseClient.js` | Browser | publishable | no — read-only |
-| `corpora.js`, `embeddingModel.js`, `chatModel.js`, `router.js`, `relevance.js` | both | — | — |
+| `corpora.js`, `embeddingModel.js`, `chatModel.js`, `router.js`, `condense.js`, `relevance.js` | both | — | — |
 
 `rag.js` is the pipeline (route → condense → retrieve → gate → answer) and holds
 no DOM; `index.js` owns the transcript and rendering and makes no API calls. The
 chat added generation on top of retrieval without changing the read-only story:
 the conversation lives in browser memory and nothing is written back.
 
-`router.js` and `relevance.js` are separate from `rag.js` only so `eval.js` can
-reach them.
-`rag.js` imports `config.js` and `supabaseClient.js`, which read
-`import.meta.env` and load only under Vite, so a router living there would be
-unreachable from Node and the only way to test it would be a second copy — one
-that would pass its own tests while the real router drifted away from it. It
-takes its OpenAI client as an argument so the browser and the eval exercise the
-same function.
+Every stage — `router.js`, `condense.js`, `relevance.js` — is a separate file so
+`eval.js` can call the real thing; `rag.js` is only the order they happen in.
+
+That split is not tidiness. `rag.js` imports `config.js` and
+`supabaseClient.js`, which read `import.meta.env` and load only under Vite, so a
+stage living there is unreachable from Node and the only way to test it is a
+second copy — one that passes its own tests while the real one drifts away from
+it. Each stage takes its OpenAI client as an argument instead, so the browser
+and the eval exercise the same function. The cost of not doing this is on
+record: the condenser spent most of this project inside the retrieval path with
+nothing measuring it, and produced three user-visible bugs in a row, every one
+found by hand in the running app.
 
 `eval.js` deliberately uses the publishable key rather than `service_role`, so
 it goes through the same RLS policies and grants the browser does. An eval
@@ -221,6 +225,25 @@ reaches the embedding model in that same shape. Concatenating raw turns instead
 would embed a blend of topics and shift the score distribution out from under
 the threshold, silently.
 
+**A person can be a subject or a taste.** "An episode about Jeff Bezos" asks for
+a record containing that name; "something Jeff Bezos would love" asks for space
+and technology and mentions him only to describe a preference. Treating the
+second like the first is a trap with a nasty shape — the condenser welds the
+name into every later query, and the relevance gate then correctly refuses
+everything, so once a person is named the conversation cannot get away from
+them:
+
+```
+"podcasts"                              -> "Jeff Bezos interests"   0 kept
+"AI?"                                   -> "Jeff Bezos AI"          0 kept
+"No, it would like spaces-relate stuff" -> "Elon Musk space-related topics"  0 kept
+```
+
+Every one of those is a topic the collection actually covers. The condenser now
+drops a name used as a taste proxy and searches the subjects instead, and
+carries that framing forward so a later "what about Elon Musk?" also asks what
+he would enjoy.
+
 **Stop words are stripped in code, not just asked for.** Each corpus lists the
 words that describe every one of its documents equally — `film`, `cinema` for
 movies; `podcast`, `episode`, `host` for podcasts. Such a word cannot tell two
@@ -317,6 +340,14 @@ while making the app useless.
 Those near-miss queries are deliberately *not* threshold negatives. Adding them
 would report an unfixable failure and recommend a threshold that cannot exist.
 
+**The condenser is measured too**, now. Six conversations paired with what the
+condensed query must and must not contain — a taste proxy must not survive into
+the query, a subject name must, a new topic must replace the old rather than
+join it, the corpus blurb must never become the query. Assertions are on
+substrings, because the exact phrasing is the model's business and will drift;
+what must hold is that the user's subject survives and that things with no
+business in a search query stay out of it.
+
 **The router is measured too**, against fourteen labelled conversations —
 format-word cases, multi-turn stickiness, a switch that must actually switch,
 and ambiguous questions that must come back `unclear`. A router that never says
@@ -337,7 +368,9 @@ This runs on `postingest` rather than on demand because corpus growth is what
 erodes the number. The ceiling is a maximum over the corpus, so every document
 added can only push it up. Nothing errors when the gap closes; results just
 quietly get worse. `THEORY.md` §9.10 has the full argument, including what the
-measurement still does not prove, and §9.13 covers the router.
+measurement still does not prove. §9.13 covers the router and the two-table
+argument, §9.14 the threshold that cannot exist, and §9.15 why a named person
+is sometimes a subject and sometimes a taste.
 
 ## Keys
 

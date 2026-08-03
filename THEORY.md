@@ -1008,7 +1008,7 @@ The rule was not weak; it was outranked. That prompt's entire framing is *here
 are five documents, recommend two*, and a clause asking it to sometimes not
 recommend contradicts the frame it is embedded in. **When a rule fights its
 prompt's central instruction, the prompt wins.** Filtering upstream removes the
-choice rather than arguing with it — the same move as `stripStopWords` in §9.15
+choice rather than arguing with it — the same move as `stripStopWords` in §9.16
 below, and the same one as short-circuiting to a fixed string when nothing
 clears the threshold. Three failures in a row is the signal to stop rewording
 and change the shape.
@@ -1019,7 +1019,65 @@ replacements.
 
 ---
 
-### 9.15 Two honest caveats that remain
+### 9.15 A person is sometimes a subject and sometimes a taste
+
+The relevance gate in §9.14 fixed one problem and created a worse one. Real
+transcript, one turn per line:
+
+```
+"Recommend me something Jeff Bezos would love"  -> which library?
+"podcasts"          -> "Jeff Bezos interests"            0 kept, refused
+"AI?"               -> "Jeff Bezos AI"                   0 kept, refused
+"Ai ethics"         -> "AI ethics"                       1 kept, answered
+"what about Elon Musk?"          -> "Elon Musk AI ethics"      0 kept, refused
+"No, it would like space stuff"  -> "Elon Musk space-related"  0 kept, refused
+```
+
+The middle column is the condensed query. Every refusal is for a subject the
+collection genuinely covers — AI ethics and space are two of the eight things it
+is *about* — and the app refused them while printing a list that included them.
+Worse than the original bug, and squarely caused by fixing the original bug.
+
+**Two roles for a proper noun.** "An episode about Jeff Bezos" names him as the
+*subject*: the record must contain him, and refusing is right. "Something Jeff
+Bezos would love" names him as a *taste*: the subject is space and technology,
+and he should not appear in the query at all. Nothing in the surface form
+distinguishes these — both are a name in a sentence — and §9.14's gate rule
+("the name must appear in the record") assumed the first reading always.
+
+The interaction is what makes it severe. The condenser resolves references
+against history, so once a name enters it propagates into every later query.
+The gate then refuses each one, correctly by its own rule. **Two components each
+behaving sensibly composed into a conversation with no exit.** Neither
+component's tests would have caught it, because the bug lives in the handoff.
+
+The fix belongs in the condenser, which is the only stage that can see the
+difference: a name used as a taste is dropped and replaced by the subjects that
+person is associated with, and the framing carries forward so a later "what
+about Elon Musk?" also asks what he would enjoy. The gate's rule is narrowed to
+match — it now asks whether the query is *about* the named thing, and is told to
+judge the query it is given rather than reconstruct the conversation behind it.
+
+**This is query expansion, and it is allowed.** Replacing "Jeff Bezos" with
+"space exploration and technology" uses the model's world knowledge, which every
+other prompt in this app forbids. The distinction is that grounding constrains
+the *answer*, not the *query*. A query is a probe; being wrong about it costs
+recall, and the retrieved rows still have to support whatever gets said. Letting
+world knowledge shape the search while keeping it out of the answer is the
+standard division, and worth stating because the rules look contradictory until
+you notice they apply to different halves of the pipeline.
+
+**The real lesson is about test boundaries.** The condenser caused three
+user-visible bugs across this project — answering instead of rewriting, keeping
+the user's stop words, and welding a name into every query — and every one was
+found by a person using the app, because it was the one stage with nothing
+measuring it. It now has its own file and its own eval section, for the same
+reason the router does. **A stage you cannot call from a test is a stage you are
+not testing**, however carefully you wrote it.
+
+---
+
+### 9.16 Two honest caveats that remain
 
 The OpenAI key still ships to the browser (9.3). Fine for local practice, not
 for anything deployed — move the embedding call into a Supabase Edge Function
