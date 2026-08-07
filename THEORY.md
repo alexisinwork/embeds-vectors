@@ -1143,6 +1143,68 @@ entirely; §6 is where that thread continues.
 
 ---
 
+### 9.17 `RAG_Repeat/` — the floor collapsing from the other side
+
+`RAG_Repeat/` is a second, from-scratch pipeline living in this project: its own
+`docs/`, its own `support_documents` table, its own `match_documents` function.
+It was built against a course's defaults rather than this project's reasoning,
+which makes it a useful control — it shows what the numbers look like when
+nobody calibrates anything.
+
+**The setup.** One 6,375-character file holding seven unrelated sections —
+Apollo 11, Magna Carta, the Black Death, the Seven Wonders, photosynthesis,
+*Ozymandias*, computing milestones — embedded whole, as a single row. Threshold
+left at the supplied default of `0.3`.
+
+**Every query returned nothing.** Measured with the threshold disabled:
+
+| query | similarity | in the document? |
+| --- | --- | --- |
+| "Apollo 11 lunar landing 1969 Armstrong" | 0.2267 | **yes — near-verbatim from its own heading** |
+| "Who was the first person to walk on the Moon?" | 0.2096 | **yes** |
+| "photosynthesis chlorophyll" | 0.1276 | **yes** |
+| "how do I return a broken toaster and get a refund?" | 0.0603 | no |
+
+§9.14 showed a gap inverted by *near-field negatives* — unrelated queries
+climbing above the floor. This is the same collapse driven from the opposite
+end: **the positives fell.** A document answering a question perfectly scores
+0.23 against a query lifted from its own first line.
+
+The cause is §4's dilution argument, made concrete. One vector averaging seven
+unrelated topics lands near the centroid of the space — close to everything,
+specific to nothing. No query matches it well, including queries it answers.
+
+**What survives, and what doesn't.** The ordering is still right: moon queries
+score ~3.7× the toaster query. Ranking works. What is destroyed is
+*calibration* — a perfect match and a miss are 0.16 apart and both sit low, so
+no threshold separates them. Ranking and calibration fail independently, and a
+system that only ever ranks (see `../PopChoice/THEORY.md` §1) would not have
+noticed anything wrong here.
+
+**The trap.** The obvious fix is to lower the threshold to 0.05. Then the
+toaster query retrieves the moon-landing document, and the answerer explains
+refund policy from it, fluently. That converts a silent-empty failure into a
+confident-wrong one, which is worse: empty results get investigated, and
+plausible paragraphs do not.
+
+**The lesson generalises past this corpus.** When the floor is impossibly low,
+the threshold is not the broken part. Ask what the vector is *of* before asking
+what number to compare it against. A query quoting your source text verbatim
+and still scoring 0.23 is a chunking diagnosis, not a tuning one.
+
+**An honest caveat about the follow-up.** After chunking (4 chunks, ~2000
+characters each), the best match reached 0.68 and a threshold of 0.5 cleanly
+separated three relevant chunks from the fourth. That is a 3× improvement — but
+the corpus had *also* been swapped for a single-topic document by then, so
+chunking and topical coherence changed together. **It is suggestive, not
+controlled.** The clean experiment is to chunk the original seven-topic file and
+re-measure the same four queries; the argument in §4 predicts most of the gain
+survives, and that prediction is untested here. Recording the confound matters
+more than the number: the failure mode this whole document warns about is
+believing a measurement that flattered you.
+
+---
+
 ## 10. Suggested build order for this repo
 
 1. Embed a handful of strings; print the vectors; compute cosine similarity by

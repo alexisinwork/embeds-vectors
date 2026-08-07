@@ -1,0 +1,11 @@
+{
+  "type": "module",
+  "scripts": {
+        "start": "node --env-file=.env index.js",
+        "ingest": "node --env-file=.env -e \"import('./upsertDocuments.js').then(m => m.ingestDocuments())\""
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.56.1",
+    "openai": "^5.16.0"
+  }
+}

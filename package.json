@@ -1,6 +1,6 @@
 {
   "name": "Scrim-s05mknt",
-  "description": "https://scrimba.com/the-ai-engineer-path-c02v/~01m",
+  "description": "Semantic search and RAG chat over two corpora \u2014 routing, calibration, and a relevance gate",
   "type": "module",
   "scripts": {
     "start": "vite",
